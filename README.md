@@ -142,7 +142,7 @@ Run `node --test lib/ai-usage.test.mjs` for date boundaries, aggregation, privac
 
 When the OpenRouter key is configured, the main profile can show a short sentence directly below the Copilot/Codex/Claude contribution summary, linking to AI usage. It uses the same six-hour cached aggregates for the last 30 completed UTC days, without another API request or any prompt data. Custom GitHub profiles never show this sentence.
 
-The sentence requires at least 10 total requests, a leading model with at least 60% of requests, and a lead over the runner-up of at least 20 percentage points. These are conservative display heuristics, not a statistical confidence claim. With fewer than 100 requests to the leading model it says “I dabble with [model] on OpenRouter lately.” At 100 or more it says “I use [model] a lot on OpenRouter lately.” Missing, inconsistent, tied, or inconclusive data produces no sentence. Model versions are retained; unfamiliar model IDs are displayed as supplied rather than guessed.
+With at least 10 total requests, the sentence shows the most-used model and its share of requests, and says when that model tied for first. It says “I use [model] a lot on OpenRouter lately” when the leading model has at least 100 requests, at least 60% of all requests, and a lead of at least 20 percentage points. Missing or inconsistent data produces no sentence. Model versions are retained, and unfamiliar model IDs are displayed as supplied.
 
 Run `node --test lib/model-preference.test.mjs` to check these thresholds and naming behavior.
 
