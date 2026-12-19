@@ -83,6 +83,14 @@ npm run dev
 
 Edit `data.json` to put your personal information there.
 
+## Portfolio discovery
+
+The homepage includes Schema.org Person JSON-LD for the portfolio owner. `/robots.txt` points crawlers to `/sitemap.xml` and asks them to skip API and custom GitHub profile routes. The sitemap lists the homepage, projects, contact, and AI usage when enabled.
+
+`/llms.txt` links to the same pages and the owner's GitHub profile. It includes the public bio, up to six repositories in portfolio order (pinned first), and their primary languages. It uses the existing GitHub cache and links to the contact page without copying email addresses. If GitHub is unavailable, the route still serves the available links and skips CDN caching for incomplete profile or project data.
+
+Set `SITE_URL` to the public origin (for example, `https://portfolio.example.com`) before building and running a self-hosted site. On Vercel the production domain is used automatically unless you override it with `SITE_URL`. Local development defaults to `http://localhost:3000`.
+
 ## Cloning / Forking
 
 When using this template for your own portfolio:
