@@ -911,11 +911,15 @@ function getLinkedGitHubRepositoryKey(vercelProject) {
 export async function getProjectsPageData(username, optional = getOptionalValue) {
     const [repositories, pinnedNames] = await Promise.all([
         getRepos(username),
-        optional(() => getPinnedRepos(username), [], `pinned repositories for ${username}`),
+        // Only a failed lookup is incomplete. Token-free sites intentionally skip pins.
+        process.env.GH_TOKEN
+            ? optional(() => getPinnedRepos(username), null, `pinned repositories for ${username}`)
+            : [],
     ]);
-    const { heroes, sorted } = selectVisibleProjects(repositories, pinnedNames);
+    const { heroes, sorted } = selectVisibleProjects(repositories, pinnedNames ?? []);
 
     return {
+        complete: pinnedNames !== null,
         heroes: heroes.map(toProjectCardData),
         sorted: sorted.map(toProjectCardData),
         isPortfolioOwner: isPortfolioOwnerUsername(username),

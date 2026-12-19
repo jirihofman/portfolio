@@ -137,6 +137,67 @@ test('optional pinned-repository failure does not hide projects', async () => {
 const toPlain = (value) => JSON.parse(JSON.stringify(value));
 const gql = (data) => json({ data });
 
+async function loadLlmsRoute(data) {
+    const url = new URL('../app/llms.txt/route.js', import.meta.url);
+    const context = vm.createContext({ Response, process: { env: { GITHUB_USERNAME: 'octocat' } } });
+    const route = new vm.SourceTextModule(await readFile(url, 'utf8'), { context });
+    const imports = {
+        '../data': data,
+        '../../data.json': { default: config },
+        '../ai-usage/data': { isAiUsageEnabled: () => false },
+        '../../lib/portfolio-discovery.mjs': await import('../lib/portfolio-discovery.mjs'),
+    };
+    await route.link((specifier) => {
+        const values = imports[specifier];
+        return new vm.SyntheticModule(Object.keys(values), function () {
+            for (const [name, value] of Object.entries(values)) this.setExport(name, value);
+        }, { context });
+    });
+    await route.evaluate();
+    return route.namespace.GET;
+}
+
+test('llms.txt skips caching when pins fail and restores pinned projects on recovery', async () => {
+    let failed = true;
+    const h = await harness((url) => {
+        if (url.endsWith('/graphql')) return failed
+            ? json({ errors: [{ message: 'Unavailable' }] })
+            : gql({ user: { pinnedItems: { nodes: [{ name: 'pinned' }] } } });
+        if (url.includes('/repos?')) return json([repo, { ...repo, name: 'pinned', fork: true }]);
+        return json({ id: 1, login: 'octocat' });
+    });
+    const get = await loadLlmsRoute(h.data);
+    const fallback = await h.run(get);
+    assert.equal(fallback.status, 200);
+    assert.equal(fallback.headers.get('cache-control'), 'no-store');
+    const text = await fallback.text();
+    assert.match(text, /\[demo\]/);
+    assert.doesNotMatch(text, /\[pinned\]/);
+
+    failed = false;
+    const recovered = await h.run(get);
+    assert.match(recovered.headers.get('cache-control'), /s-maxage=3600/);
+    assert.match(await recovered.text(), /\[pinned\].*\n- \[demo\]/);
+});
+
+test('llms.txt remains cacheable when pins are empty or disabled', async () => {
+    for (const enabled of [true, false]) {
+        let lookups = 0;
+        const h = await harness((url) => {
+            if (url.endsWith('/graphql')) {
+                lookups++;
+                return gql({ user: { pinnedItems: { nodes: [] } } });
+            }
+            if (url.includes('/repos?')) return json([repo]);
+            return json({ id: 1, login: 'octocat' });
+        }, enabled ? {} : { GH_TOKEN: '' });
+        const response = await h.run(await loadLlmsRoute(h.data));
+        assert.equal(lookups, enabled ? 1 : 0);
+        assert.match(response.headers.get('cache-control'), /s-maxage=3600/);
+        assert.match(await response.text(), /\[demo\]/);
+    }
+});
+
 test('pinned projects respect public visibility and the portfolio blacklist', async () => {
     const repositories = [
         { ...repo, name: 'pinned', language: 'TypeScript', visibility: 'public' },
