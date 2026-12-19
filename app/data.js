@@ -856,15 +856,16 @@ export function isPortfolioOwnerUsername(username) {
 }
 
 function selectVisibleProjects(repositories, pinnedNames) {
-    const heroes = repositories
+    const visible = repositories
+        .filter((project) => !project.private && (!project.visibility || project.visibility === 'public'))
+        .filter((project) => !data.projects.blacklist.includes(project.name));
+    const heroes = visible
         .filter((project) => pinnedNames.includes(project.name))
         .sort((a, b) => b.stargazers_count - a.stargazers_count);
-    const sorted = repositories
-        .filter((project) => !project.private)
+    const sorted = visible
         .filter((project) => !project.fork)
         .filter((project) => !project.archived)
         .filter((project) => !pinnedNames.includes(project.name))
-        .filter((project) => !data.projects.blacklist.includes(project.name))
         .sort(
             (a, b) =>
                 new Date(b.updated_at ?? Number.POSITIVE_INFINITY).getTime() -
@@ -886,6 +887,7 @@ function toProjectCardData(project) {
         created_at: project.created_at,
         stargazers_count: project.stargazers_count || 0,
         description: project.description || '',
+        language: project.language,
     };
 }
 

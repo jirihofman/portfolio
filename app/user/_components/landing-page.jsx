@@ -4,6 +4,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { Suspense } from "react";
 import data from "../../../data.json";
+import { personJsonLd, siteOrigin } from "../../../lib/portfolio-discovery.mjs";
 import LoadingIndicator from "../../components/loading-indicator";
 import { ProfileOrganizations } from "../../components/orgs";
 import {
@@ -32,15 +33,28 @@ async function UserIcon({ promise, fallbackName, fallbackAvatar }) {
 	);
 }
 
-async function UserText({ promise, fallbackName }) {
+async function UserText({ promise, fallbackName, ownerUsername }) {
 	const user = (await promise) || {};
+	const name = user.name || fallbackName;
 
 	return (
-		<p>
-			Hi, my name is {user.name || fallbackName}
-			{". "}
-			{user.bio}
-		</p>
+		<>
+			{ownerUsername && (
+				<script
+					type="application/ld+json"
+					dangerouslySetInnerHTML={{
+						__html: personJsonLd({
+							origin: siteOrigin(),
+							username: ownerUsername,
+							name,
+							bio: user.bio,
+							avatar: user.avatar_url || data.avatarUrl,
+						}),
+					}}
+				/>
+			)}
+			<p>Hi, my name is {name}. {user.bio}</p>
+		</>
 	);
 }
 
@@ -60,7 +74,7 @@ function ProfileSwitcher({ username, isCustomUser }) {
 export function LandingPage({ username, isCustomUser = false, user }) {
 	const userPromise = user ? Promise.resolve(user) : getOptionalValue(() => getUser(username), {}, 'profile');
 	const userPath = isCustomUser ? createUserPath(username) : null;
-	const fallbackName = isCustomUser ? username : data.displayName;
+	const fallbackName = isCustomUser ? username : data.displayName || username;
 	const fallbackAvatar = isCustomUser
 		? `https://github.com/${encodeURIComponent(username)}.png`
 		: data.avatarUrl;
@@ -105,7 +119,11 @@ export function LandingPage({ username, isCustomUser = false, user }) {
 			<div className="my-16 text-center animate-fade-in text-lg text-zinc-500">
 				<div className="w-full min-h-28">
 					<Suspense fallback={<p>Loading profile...</p>}>
-						<UserText promise={userPromise} fallbackName={fallbackName} />
+						<UserText
+							promise={userPromise}
+							fallbackName={fallbackName}
+							ownerUsername={isCustomUser ? undefined : username}
+						/>
 					</Suspense>
 					<Suspense fallback={null}>
 						<ProfileOrganizations username={username} />

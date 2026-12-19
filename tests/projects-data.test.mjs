@@ -13,7 +13,7 @@ const source = await readFile(appDataUrl, 'utf8');
 const config = JSON.parse(await readFile(new URL('../data.json', import.meta.url), 'utf8'));
 let harnessId = 0;
 
-async function harness(fetch, env = {}, moduleSource = source) {
+async function harness(fetch, env = {}, moduleSource = source, portfolio = config) {
     const entries = new Map();
     const context = vm.createContext({
         fetch, Headers, URL, AbortSignal, structuredClone,
@@ -25,7 +25,7 @@ async function harness(fetch, env = {}, moduleSource = source) {
         const exports = specifier === 'next/cache'
             ? { unstable_cache }
             : specifier === '../data.json'
-                ? { default: config }
+                ? { default: portfolio }
                 : await import(new URL(specifier, appDataUrl));
         return new vm.SyntheticModule(Object.keys(exports), function () {
             for (const [name, value] of Object.entries(exports)) this.setExport(name, value);
@@ -136,6 +136,24 @@ test('optional pinned-repository failure does not hide projects', async () => {
 
 const toPlain = (value) => JSON.parse(JSON.stringify(value));
 const gql = (data) => json({ data });
+
+test('pinned projects respect public visibility and the portfolio blacklist', async () => {
+    const repositories = [
+        { ...repo, name: 'pinned', language: 'TypeScript', visibility: 'public' },
+        { ...repo, name: 'private', private: true },
+        { ...repo, name: 'internal', visibility: 'internal' },
+        { ...repo, name: 'hidden' },
+        { ...repo, name: 'recent' },
+    ];
+    const nodes = repositories.slice(0, 4).map(({ name }) => ({ name }));
+    const h = await harness((url) => url.endsWith('/graphql')
+        ? gql({ user: { pinnedItems: { nodes } } })
+        : json(repositories), {}, source, { ...config, projects: { blacklist: ['hidden'] } });
+    const { heroes, sorted } = await h.run((data) => data.getProjectsPageData('octocat'));
+    assert.deepEqual(toPlain(heroes.map(({ name }) => name)), ['pinned']);
+    assert.equal(heroes[0].language, 'TypeScript');
+    assert.deepEqual(toPlain(sorted.map(({ name }) => name)), ['recent']);
+});
 
 const cacheCases = [
     {
