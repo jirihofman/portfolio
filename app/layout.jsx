@@ -3,13 +3,13 @@ import LocalFont from "next/font/local";
 import data from "../data.json";
 
 const username = process.env.GITHUB_USERNAME || data.githubUsername;
-const displayName = data.displayName || username;
+const displayName = data.displayName?.trim() || username;
 
 /** @type {import('next').Metadata} */
 export const metadata = {
 	title: {
-		default: [username, '\'s portfolio'].join(""),
-		template: "%s | " + data.displayName + "'s portfolio",
+		default: `${username}'s portfolio`,
+		template: `%s | ${displayName}'s portfolio`,
 	},
 	description: 'GitHub portfolio for ' + displayName,
 	robots: {

@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import React, { useEffect, useRef, useState } from "react";
-import { GoSearch } from "react-icons/go";
+import { useEffect, useRef, useState } from "react";
+import { GoArrowRight, GoSearch } from "react-icons/go";
+import { PortfolioSetup } from "./portfolio-setup";
 import {
 	createUserPath,
 	isValidGitHubUsername,
@@ -31,7 +32,9 @@ const UserSearch = ({ user = "" }) => {
 		setLoading(false);
 	};
 
-	const handleSearch = async () => {
+	const handleSearch = async (event) => {
+		event.preventDefault();
+		if (loading) return;
 		const candidate = username.trim();
 
 		if (!isValidGitHubUsername(candidate)) {
@@ -53,9 +56,9 @@ const UserSearch = ({ user = "" }) => {
 				`/api/users/${encodeURIComponent(candidate)}`,
 				{ signal: controller.signal },
 			);
-            if (!response.ok && response.status !== 404) throw new Error("Profile lookup unavailable");
+			if (!response.ok && response.status !== 404) throw new Error("Profile lookup unavailable");
 			const userData = response.ok ? await response.json() : null;
-            if (activeSearch.current !== controller || controller.signal.aborted) return;
+			if (activeSearch.current !== controller || controller.signal.aborted) return;
 			const found = Boolean(userData?.id);
 
 			setResolvedUsername(found ? candidate : "");
@@ -77,73 +80,66 @@ const UserSearch = ({ user = "" }) => {
 		status === "found" ? createUserPath(resolvedUsername) : null;
 
 	return (
-		<div className="w-96 max-w-[100vw]">
-			<div className="relative p-6 flex-auto">
-				<label
-					className="block text-white text-sm font-bold mb-1"
-					htmlFor="username"
+		<form onSubmit={handleSearch}>
+			<label
+				className="mb-2 block text-sm font-medium text-zinc-200"
+				htmlFor="username"
+			>
+				GitHub username
+			</label>
+			<div className="flex justify-end items-center relative">
+				<input
+					id="username"
+					placeholder="e.g. octocat"
+					type="text"
+					autoComplete="off"
+					autoCapitalize="none"
+					spellCheck={false}
+					aria-describedby="search-result"
+					aria-invalid={status === "invalid"}
+					className="w-full rounded-xl border border-zinc-500 bg-zinc-900 p-4 pe-16 text-white placeholder-zinc-400 focus:outline-2 focus:outline-offset-2 focus:outline-zinc-300"
+					value={username}
+					onChange={handleUsernameChange}
+				/>
+				<button
+					type="submit"
+					disabled={loading}
+					className="absolute right-2 grid size-11 cursor-pointer place-items-center rounded-lg bg-zinc-100 text-zinc-950 hover:bg-white disabled:cursor-wait"
+					aria-label="Search GitHub users"
 				>
-					GitHub username
-				</label>
-				<div className="flex justify-end items-center relative">
-					<input
-						id="username"
-						placeholder="Search GitHub"
-						type="text"
-						autoComplete="username"
-						className="bg-gray-800 border border-gray-600 rounded-lg p-4 pe-14 w-full text-white placeholder-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
-						value={username}
-						onChange={handleUsernameChange}
-						onKeyDown={(event) => {
-							if (event.key === "Enter" && !loading) {
-								handleSearch();
-							}
-						}}
-					/>
-					<button
-						type="button"
-						onClick={handleSearch}
-						disabled={loading}
-						className="absolute right-2 w-10 cursor-pointer disabled:cursor-wait"
-						aria-label="Search GitHub users"
-					>
-						{loading ? "..." : <GoSearch size={32} />}
-					</button>
-				</div>
+					<GoSearch size={20} aria-hidden="true" />
+				</button>
 			</div>
 
-			<div className="px-6" aria-live="polite" aria-atomic="true">
+			<div id="search-result" className="mt-4 min-h-8 wrap-anywhere text-sm text-zinc-400" aria-live="polite" aria-atomic="true">
 				{loading ? (
-					<span className="text-zinc-400">Searching...</span>
+					"Searching GitHub…"
 				) : previewHref ? (
-					<Link
-						href={previewHref}
-						className="bg-linear-to-r from-purple-400 to-blue-500 hover:from-pink-500 hover:to-yellow-500 text-transparent bg-clip-text"
-					>
-						Preview user:{" "}
-						<span className="font-bold">{resolvedUsername}</span>
-					</Link>
+					<>
+						<Link
+							href={previewHref}
+							className="flex items-center justify-between gap-4 rounded-xl border border-zinc-700 px-4 py-3 text-base text-zinc-100 transition-colors hover:border-zinc-400"
+						>
+							<span>Preview <strong>@{resolvedUsername}</strong></span>
+							<GoArrowRight aria-hidden="true" className="size-5 shrink-0" />
+						</Link>
+						<PortfolioSetup />
+					</>
 				) : status === "invalid" ? (
-					<span className="text-red-500">
-						Enter a valid GitHub username.
+					<span className="text-red-400">
+						Enter a valid GitHub username without @ or a profile URL.
 					</span>
-                ) : status === "unavailable" ? (
-                    <span className="text-zinc-400">GitHub profiles are temporarily unavailable. Try again shortly.</span>
+				) : status === "unavailable" ? (
+					"GitHub profiles are temporarily unavailable. Try again shortly."
 				) : status === "not-found" ? (
-					<span className="text-red-500">
-						User <strong>{username}</strong> not found.
+					<span className="text-red-400">
+						We couldn’t find <strong>@{username}</strong>. Check the spelling and try again.
 					</span>
 				) : (
-					<span className="inline-flex items-baseline text-zinc-500">
-						<span className="pe-2">Click</span>
-						<GoSearch size={16} />
-						<span className="ps-2">
-							or press <kbd>Enter</kbd> to search GitHub.
-						</span>
-					</span>
+					"Use the username without @ and press Enter to search."
 				)}
 			</div>
-		</div>
+		</form>
 	);
 };
 

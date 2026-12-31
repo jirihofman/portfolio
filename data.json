@@ -1,11 +1,10 @@
 {
-	"description": "My hobby projects, most of them are Next.js apps deployed to Vercel.",
+	"description": "A selection of my public projects on GitHub.",
 	"githubUsername": "octocat",
 	"avatarUrl": "",
 	"displayName": "",
 	"email": "",
 	"projects": {
-		"blacklist": [],
-		"heroNames": []
+		"blacklist": []
 	}
 }
