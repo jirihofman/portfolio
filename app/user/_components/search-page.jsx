@@ -9,25 +9,26 @@ export function SearchPage({ initialUsername = "", isCustomUser = false }) {
 		: "/";
 
 	return (
-		<div className="flex flex-col items-center w-screen h-screen overflow-hidden bg-linear-to-tl from-black via-zinc-600/20 to-black">
-			<div className="container flex flex-row-reverse items-center justify-between p-6 mx-auto">
-				<div className="flex justify-between gap-8 text-base" />
-
+		<main className="flex min-h-svh flex-col items-center bg-linear-to-tl from-black via-zinc-600/20 to-black">
+			<div className="container mx-auto p-6">
 				<Link
 					href={backHref}
-					className="duration-200 text-zinc-300 hover:text-zinc-100"
-					aria-label="Back"
+					className="inline-flex items-center gap-2 text-sm text-zinc-300 hover:text-white"
 				>
-					<GoArrowLeft className="w-6 h-6" />
+					<GoArrowLeft className="size-5" aria-hidden="true" />
+					{isCustomUser ? "Back to preview" : "Back to portfolio"}
 				</Link>
 			</div>
-			<nav className="my-16 animate-fade-in" />
-			<div className="hidden w-screen h-px animate-glow md:block animate-fade-left bg-linear-to-r from-zinc-300/0 via-zinc-300/50 to-zinc-300/0" />
-
-			<h1 className="sr-only">GitHub profile search</h1>
-			<UserSearch user={initialUsername} />
-
-			<div className="hidden w-screen h-px animate-glow md:block animate-fade-right bg-linear-to-r from-zinc-300/0 via-zinc-300/50 to-zinc-300/0" />
-		</div>
+			<div className="my-auto w-full max-w-lg px-6 pt-8 pb-24 animate-fade-in">
+				<h1 className="text-balance font-display text-4xl text-white sm:text-5xl">
+					Preview a GitHub profile
+				</h1>
+				<p className="mt-3 mb-8 text-zinc-400">
+					See how a public profile and its projects would look here.
+					Previewing doesn’t create a site or change your profile.
+				</p>
+				<UserSearch user={initialUsername} />
+			</div>
+		</main>
 	);
 }

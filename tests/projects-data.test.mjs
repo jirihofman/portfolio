@@ -10,7 +10,7 @@ const { unstable_cache } = await import('next/cache.js');
 const { workAsyncStorage } = await import('next/dist/server/app-render/work-async-storage.external.js');
 const appDataUrl = new URL('../app/data.js', import.meta.url);
 const source = await readFile(appDataUrl, 'utf8');
-const config = JSON.parse(await readFile(new URL('../data.json', import.meta.url), 'utf8'));
+const config = { githubUsername: 'octocat', projects: { blacklist: [] } };
 let harnessId = 0;
 
 async function harness(fetch, env = {}, moduleSource = source, portfolio = config) {
@@ -162,8 +162,8 @@ test('llms.txt skips caching when pins fail and restores pinned projects on reco
     const h = await harness((url) => {
         if (url.endsWith('/graphql')) return failed
             ? json({ errors: [{ message: 'Unavailable' }] })
-            : gql({ user: { pinnedItems: { nodes: [{ name: 'pinned' }] } } });
-        if (url.includes('/repos?')) return json([repo, { ...repo, name: 'pinned', fork: true }]);
+            : gql({ user: { pinnedItems: { nodes: [{ nameWithOwner: 'octocat/pinned' }] } } });
+        if (url.includes('/repos?')) return json([repo, { ...repo, name: 'pinned', full_name: 'octocat/pinned', fork: true }]);
         return json({ id: 1, login: 'octocat' });
     });
     const get = await loadLlmsRoute(h.data);
@@ -198,22 +198,72 @@ test('llms.txt remains cacheable when pins are empty or disabled', async () => {
     }
 });
 
-test('pinned projects respect public visibility and the portfolio blacklist', async () => {
+test('pinned projects respect repository identity, visibility and only the owner’s exclusions', async () => {
     const repositories = [
         { ...repo, name: 'pinned', language: 'TypeScript', visibility: 'public' },
         { ...repo, name: 'private', private: true },
         { ...repo, name: 'internal', visibility: 'internal' },
         { ...repo, name: 'hidden' },
+        { ...repo, name: 'widget', fork: true },
         { ...repo, name: 'recent' },
     ];
-    const nodes = repositories.slice(0, 4).map(({ name }) => ({ name }));
-    const h = await harness((url) => url.endsWith('/graphql')
-        ? gql({ user: { pinnedItems: { nodes } } })
-        : json(repositories), {}, source, { ...config, projects: { blacklist: ['hidden'] } });
-    const { heroes, sorted } = await h.run((data) => data.getProjectsPageData('octocat'));
+    const fetchProjects = (url, options) => {
+        if (url.endsWith('/graphql')) {
+            const { query, variables: { username } } = JSON.parse(options.body);
+            assert.match(query, /\bnameWithOwner\b/);
+            const nodes = ['pinned', 'private', 'internal', 'hidden'].map(name => ({
+                nameWithOwner: `${username.toUpperCase()}/${name}`,
+            }));
+            nodes.push({ nameWithOwner: 'upstream/widget' });
+            return gql({ user: { pinnedItems: { nodes } } });
+        }
+        const login = new URL(url).pathname.split('/')[2];
+        return json(repositories.map(project => ({ ...project, owner: { login }, full_name: `${login}/${project.name}` })));
+    };
+    const h = await harness(fetchProjects, {}, source, { ...config, projects: { blacklist: ['hidden'] } });
+    const { heroes, sorted } = await h.run((data) => data.getProjectsPageData('Octocat'));
     assert.deepEqual(toPlain(heroes.map(({ name }) => name)), ['pinned']);
     assert.equal(heroes[0].language, 'TypeScript');
     assert.deepEqual(toPlain(sorted.map(({ name }) => name)), ['recent']);
+
+    const preview = await h.run((data) => data.getProjectsPageData('hubot'));
+    assert.deepEqual(toPlain(preview.heroes.map(repo => repo.full_name)), ['hubot/pinned', 'hubot/hidden']);
+
+    const minimal = await harness(fetchProjects, {}, source, { githubUsername: 'octocat' });
+    const unfiltered = await minimal.run((data) => data.getProjectsPageData('octocat'));
+    assert.deepEqual(toPlain(unfiltered.heroes.map(repo => repo.name)), ['pinned', 'hidden']);
+});
+
+test('recent activity stays on the public feed through numeric user pagination', async () => {
+    const h = await harness((url) => {
+        const { pathname } = new URL(url);
+        if (pathname === '/users/octocat/events/public') {
+            return json([{ id: 'first' }], {
+                headers: { link: '<https://api.github.com/user/583231/events/public?page=2>; rel="next"' },
+            });
+        }
+        assert.equal(pathname, '/user/583231/events/public');
+        return json([{ id: 'second' }]);
+    });
+    const events = await h.run((data) => data.getRecentUserActivity('octocat'));
+    assert.deepEqual(toPlain(events), [{ id: 'first' }, { id: 'second' }]);
+});
+
+test('authenticated account-wide counts exclude private pull requests and commits', async () => {
+    const h = await harness((url, options) => {
+        const graphql = url.endsWith('/graphql');
+        const query = graphql ? JSON.parse(options.body).variables.q : new URL(url).searchParams.get('q');
+        const count = query.split(' ').includes('is:public') ? 1 : 2;
+        return graphql ? gql({ search: { issueCount: count } }) : json({ total_count: count });
+    });
+    const counts = await h.run(data => Promise.all([
+        data.getCopilotPRsAccountWide('octocat'),
+        data.getCodexLabeledPRsAccountWide('octocat'),
+        data.getClaudeLabeledPRsAccountWide('octocat'),
+        data.getCodexCoauthoredCommitsAccountWide('octocat'),
+        data.getClaudeCoauthoredCommitsAccountWide('octocat'),
+    ]));
+    assert.deepEqual(counts, [1, 1, 1, 1, 1]);
 });
 
 const cacheCases = [
@@ -225,7 +275,7 @@ const cacheCases = [
     {
         name: 'pinned repositories',
         read: (data) => data.getPinnedRepos('octocat'),
-        success: () => gql({ user: { pinnedItems: { nodes: [{ name: 'demo' }] } } }),
+        success: () => gql({ user: { pinnedItems: { nodes: [{ nameWithOwner: 'octocat/demo' }] } } }),
     },
     {
         name: 'repository content',
@@ -316,7 +366,7 @@ test('invalid profile JSON and malformed successful profiles are not cached', as
 
 test('malformed GraphQL errors cannot cache otherwise valid partial results', async () => {
     const h = await harness(() => json({
-        data: { user: { pinnedItems: { nodes: [{ name: 'partial' }] } } },
+        data: { user: { pinnedItems: { nodes: [{ nameWithOwner: 'octocat/partial' }] } } },
         errors: { message: 'Upstream failed' },
     }));
     await assert.rejects(h.run((data) => data.getPinnedRepos('octocat')));
@@ -333,7 +383,7 @@ test('missing pinned nodes are rejected instead of cached as an empty list', asy
 
 test('an incomplete pinned response preserves previously cached pins', async () => {
     let incomplete = false;
-    const h = await harness(() => gql({ user: { pinnedItems: incomplete ? {} : { nodes: [{ name: 'demo' }] } } }));
+    const h = await harness(() => gql({ user: { pinnedItems: incomplete ? {} : { nodes: [{ nameWithOwner: 'octocat/demo' }] } } }));
     const initial = toPlain(await h.run((data) => data.getPinnedRepos('octocat')));
     const entry = [...h.entries.values()][0];
     entry.isStale = true;
@@ -351,11 +401,40 @@ test('an incomplete pinned response preserves previously cached pins', async () 
 
 test('GraphQL HTTP-200 errors do not cache empty or partial pinned results', async () => {
     const h = await harness(() => json({
-        data: { user: { pinnedItems: { nodes: [{ name: 'partial' }] } } },
+        data: { user: { pinnedItems: { nodes: [{ nameWithOwner: 'octocat/partial' }] } } },
         errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }],
     }));
     await assert.rejects(h.run((data) => data.getPinnedRepos('octocat')));
     assert.equal(h.entries.size, 0);
+});
+
+test('release counts skip drafts across pages and use read-only totals without extra requests', async () => {
+    const h = await harness((url, options) => {
+        const { query, variables } = JSON.parse(options.body);
+        assert.match(query, /\bisDraft\b/);
+        if (variables.id) {
+            assert.deepEqual(variables, { id: 'large-repo', after: 'more' });
+            return gql({ node: { releases: {
+                nodes: [{ isDraft: false }, { isDraft: true }], pageInfo: { hasNextPage: false },
+            } } });
+        }
+        assert.match(query, /\bviewerPermission\b/);
+        assert.match(query, /\btotalCount\b/);
+        return gql({ user: { repositories: {
+            nodes: [
+                { id: 'drafts', releases: { nodes: [{ isDraft: true }], pageInfo: { hasNextPage: false } } },
+                { id: 'large-repo', viewerPermission: 'WRITE', releases: {
+                    totalCount: 3, nodes: [{ isDraft: false }], pageInfo: { hasNextPage: true, endCursor: 'more' },
+                } },
+                { id: 'read-only', viewerPermission: 'READ', releases: {
+                    totalCount: 5000, nodes: [{ isDraft: false }], pageInfo: { hasNextPage: true, endCursor: 'skip' },
+                } },
+            ],
+            pageInfo: { hasNextPage: false },
+        } } });
+    });
+    const summary = await h.run(data => data.getPublishedReleaseSummary('octocat'));
+    assert.deepEqual(toPlain(summary), { releaseCount: 5002, repositoryCount: 2 });
 });
 
 test('a failure on a later release-summary page cannot cache a partial total', async () => {
@@ -365,7 +444,7 @@ test('a failure on a later release-summary page cannot cache a partial total', a
             return json({ errors: [{ message: 'Upstream timeout' }] });
         }
         return gql({ user: { repositories: {
-            nodes: [{ releases: { totalCount: 9 } }],
+            nodes: [{ releases: { nodes: [{ isDraft: false }], pageInfo: { hasNextPage: false } } }],
             pageInfo: { hasNextPage: true, endCursor: 'next-page' },
         } } });
     });
@@ -576,6 +655,7 @@ test('unexpected pagination targets and repeated cursors are rejected without ca
         'http://api.github.com/user/1/repos?page=2',
         'https://user:password@api.github.com/user/1/repos?page=2',
         'https://api.github.com/user/1/events?page=2',
+        'https://api.github.com/user/1/events/public?page=2',
         'https://api.github.com/user/not-a-number/repos?page=2',
         'https://api.github.com/users/another-user/repos?page=2',
     ]) {

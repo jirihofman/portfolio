@@ -1,8 +1,7 @@
-import data from "../../data.json";
 import { SearchPage } from "../user/_components/search-page";
 
-const username = process.env.GITHUB_USERNAME || data.githubUsername;
+export const metadata = { title: "Preview a GitHub profile" };
 
 export default function Search() {
-	return <SearchPage initialUsername={username} />;
+	return <SearchPage />;
 }

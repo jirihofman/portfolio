@@ -16,6 +16,7 @@ const HOURS_12 = 60 * 60 * 12;
 const HOURS_24 = 60 * 60 * 24;
 const GITHUB_API_URL = 'https://api.github.com';
 const GITHUB_GRAPHQL_URL = `${GITHUB_API_URL}/graphql`;
+const MAX_RELEASE_SUMMARY_PAGES = 10;
 const AGENT_GRAPHQL_BATCH_SIZE = 10;
 const AGENT_BATCH_CONCURRENCY = 2;
 const EXTERNAL_FETCH_TIMEOUT_MS = 10_000;
@@ -97,12 +98,12 @@ function getNextPageUrl(linkHeader, currentUrl) {
     if (!target) throw new GitHubRequestError('GitHub returned an invalid pagination link.');
     const nextUrl = new URL(target, currentUrl);
     const current = new URL(currentUrl);
-    // GitHub's repository list links can switch from a login to its numeric user ID.
-    // Subsequent pages must keep that canonical path; other endpoints cannot switch.
-    const isCanonicalUserRepos = /^\/users\/[^/]+\/repos$/.test(current.pathname)
-        && /^\/user\/[1-9]\d*\/repos$/.test(nextUrl.pathname);
+    // GitHub can switch from a login to its numeric ID once, keeping the same resource.
+    const resource = /^\/users\/[^/]+\/(repos|events\/public)$/.exec(current.pathname)?.[1];
+    const canonical = /^\/user\/[1-9]\d*\/(repos|events\/public)$/.exec(nextUrl.pathname)?.[1];
+    const isCanonicalUserPath = resource && resource === canonical;
     // Never forward authorization to another origin or a URL with embedded credentials.
-    if (nextUrl.origin !== current.origin || (nextUrl.pathname !== current.pathname && !isCanonicalUserRepos)
+    if (nextUrl.origin !== current.origin || (nextUrl.pathname !== current.pathname && !isCanonicalUserPath)
         || nextUrl.username || nextUrl.password) {
         throw new GitHubRequestError('GitHub returned an unexpected pagination target.');
     }
@@ -208,7 +209,7 @@ function buildCopilotAccountSearchQuery(username) {
         return null;
     }
 
-    return `is:pr is:merged author:copilot-swe-agent[bot] involves:${username}`;
+    return `is:public is:pr is:merged author:copilot-swe-agent[bot] involves:${username}`;
 }
 
 function buildCodexCoauthoredCommitSearchQuery(username) {
@@ -216,7 +217,7 @@ function buildCodexCoauthoredCommitSearchQuery(username) {
         return null;
     }
 
-    return `author:${username} "Co-authored-by: Codex"`;
+    return `is:public author:${username} "Co-authored-by: Codex"`;
 }
 
 function buildClaudeCoauthoredCommitSearchQuery(username) {
@@ -224,7 +225,7 @@ function buildClaudeCoauthoredCommitSearchQuery(username) {
         return null;
     }
 
-    return `author:${username} "Co-authored-by: Claude"`;
+    return `is:public author:${username} "Co-authored-by: Claude"`;
 }
 
 function buildCodexLabeledAccountSearchQuery(username) {
@@ -232,7 +233,7 @@ function buildCodexLabeledAccountSearchQuery(username) {
         return null;
     }
 
-    return `is:pr is:merged author:${username} label:codex`;
+    return `is:public is:pr is:merged author:${username} label:codex`;
 }
 
 function buildClaudeLabeledAccountSearchQuery(username) {
@@ -240,7 +241,7 @@ function buildClaudeLabeledAccountSearchQuery(username) {
         return null;
     }
 
-    return `is:pr is:merged author:${username} label:claude`;
+    return `is:public is:pr is:merged author:${username} label:claude`;
 }
 
 function buildCodexLabeledPRRepoSearchQuery(username, reponame) {
@@ -309,7 +310,7 @@ export const getPinnedRepos = cacheData(async (username) => {
                 pinnedItems(first: 6, types: REPOSITORY) {
                     nodes {
                         ... on Repository {
-                            name
+                            nameWithOwner
                         }
                     }
                 }
@@ -322,34 +323,21 @@ export const getPinnedRepos = cacheData(async (username) => {
     if (nodes === undefined) {
         throw new GitHubRequestError(`GitHub returned incomplete pinned repositories for ${username}.`);
     }
-    return nodes?.map((node) => node?.name).filter(Boolean) ?? [];
-}, ['getPinnedRepos-success-v3'], { revalidate: HOURS_12 });
+    return nodes?.map((node) => node?.nameWithOwner?.toLowerCase()).filter(Boolean) ?? [];
+}, ['getPinnedRepos-full-name-v4'], { revalidate: HOURS_12 });
 
 export const getUserOrganizations = cacheData(async (username) => {
-    console.log('Fetching organizations for', username);
-    const orgs = await fetchGitHubGraphQL(`
-        query GetUserOrganizations($username: String!) {
-            user(login: $username) {
-                organizations(first: 6) {
-                    nodes {
-                        name
-                        websiteUrl
-                        url
-                        avatarUrl
-                        description
-                    }
-                }
-            }
-        }
-    `, { username }, {
-        context: `organizations for ${username}`,
+    if (!process.env.GH_TOKEN) return [];
+    // This endpoint returns only public memberships even when the viewer is the owner.
+    const orgs = await fetchGitHubJson(`${GITHUB_API_URL}/users/${username}/orgs?per_page=6`, {
+        context: `public organizations for ${username}`,
     });
-    return { data: orgs };
-}, ['getUserOrganizations-success-v3'], { revalidate: HOURS_12 });
+    if (!Array.isArray(orgs)) throw new GitHubRequestError('GitHub returned invalid organizations.');
+    return orgs;
+}, ['getUserOrganizations-public-v4'], { revalidate: HOURS_12 });
 
 export const getVercelProjects = cacheData(async () => {
     if (!process.env.VC_TOKEN) {
-        console.log('No Vercel token found - no projects will be shown.');
         return { projects: [] };
     }
     console.log('Fetching Vercel projects');
@@ -541,19 +529,70 @@ export async function getRepositoryPackageJson(username, reponame) {
 
 export const getRecentUserActivity = cacheData(async (username) => {
     console.log('Fetching recent activity for', username);
-    const response = await fetchPaginatedGitHubArray(`${GITHUB_API_URL}/users/${username}/events?per_page=100`, {
+    const response = await fetchPaginatedGitHubArray(`${GITHUB_API_URL}/users/${username}/events/public?per_page=100`, {
         context: `recent activity for ${username}`,
     });
     return response;
-}, ['getRecentUserActivity-success-v3'], { revalidate: MINUTES_5 });
+}, ['getRecentUserActivity-public-v4'], { revalidate: MINUTES_5 });
+
+const releaseFields = `nodes { isDraft } pageInfo { hasNextPage endCursor }`;
+
+function nextReleaseCursor(pageInfo, previous) {
+    if (pageInfo?.hasNextPage === false) return null;
+    if (!pageInfo?.hasNextPage || !pageInfo.endCursor || pageInfo.endCursor === previous) {
+        throw new GitHubRequestError('GitHub returned an invalid release pagination cursor.');
+    }
+    return pageInfo.endCursor;
+}
+
+async function countPublishedReleases({ id, viewerPermission, releases }, fetchPage) {
+    // Drafts require push access. For read-only viewers the connection total saves
+    // a request per additional 100 releases. Unknown permissions still need filtering.
+    if (['READ', 'TRIAGE', 'MODERATE'].includes(viewerPermission)
+        && Number.isInteger(releases?.totalCount)
+        && releases.nodes?.every(release => release?.isDraft === false)) {
+        return releases.totalCount;
+    }
+
+    let count = 0;
+    let after = null;
+    while (true) {
+        if (!Array.isArray(releases?.nodes) || releases.nodes.some(release => typeof release?.isDraft !== 'boolean')) {
+            throw new GitHubRequestError('GitHub returned an incomplete release list.');
+        }
+        count += releases.nodes.filter(release => !release.isDraft).length;
+        after = nextReleaseCursor(releases.pageInfo, after);
+        if (!after) return count;
+
+        const result = await fetchPage(`
+            query GetMoreReleases($id: ID!, $after: String!) {
+                node(id: $id) {
+                    ... on Repository { releases(first: 100, after: $after) { ${releaseFields} } }
+                }
+            }
+        `, { id, after });
+        releases = result.node?.releases;
+    }
+}
 
 export const getPublishedReleaseSummary = cacheData(async (username) => {
+    if (!process.env.GH_TOKEN) return null;
     let after = null;
     let releaseCount = 0;
     let repositoryCount = 0;
+    let pages = 0;
+
+    // Share one limit across repository and release pages. Never cache a partial total.
+    const fetchPage = (query, variables) => {
+        if (pages >= MAX_RELEASE_SUMMARY_PAGES) {
+            throw new GitHubRequestError('Release summary exceeded the page limit.');
+        }
+        pages++;
+        return fetchGitHubGraphQL(query, variables, { context: `published release summary for ${username}` });
+    };
 
     do {
-        const response = await fetchGitHubGraphQL(`
+        const response = await fetchPage(`
             query GetPublishedReleaseSummary($username: String!, $after: String) {
                 user(login: $username) {
                     repositories(
@@ -567,34 +606,31 @@ export const getPublishedReleaseSummary = cacheData(async (username) => {
                             hasNextPage
                         }
                         nodes {
-                            releases(first: 1) {
-                                totalCount
-                            }
+                            id
+                            viewerPermission
+                            releases(first: 100) { totalCount ${releaseFields} }
                         }
                     }
                 }
             }
-        `, { username, after }, {
-            context: `published release summary for ${username}`,
-        });
+        `, { username, after });
 
         const repositories = response.user?.repositories;
-        if (!Array.isArray(repositories?.nodes) || !repositories.pageInfo) {
+        if (!Array.isArray(repositories?.nodes)) {
             throw new GitHubRequestError('GitHub returned an incomplete release summary.');
         }
 
-        for (const repository of repositories?.nodes ?? []) {
-            const count = repository?.releases?.totalCount;
-            if (typeof count !== 'number') throw new GitHubRequestError('GitHub returned an invalid release count.');
+        for (const repository of repositories.nodes) {
+            const count = await countPublishedReleases(repository, fetchPage);
             releaseCount += count;
             repositoryCount += count > 0 ? 1 : 0;
         }
 
-        after = repositories?.pageInfo?.hasNextPage ? repositories.pageInfo.endCursor : null;
+        after = nextReleaseCursor(repositories.pageInfo, after);
     } while (after);
 
     return { releaseCount, repositoryCount };
-}, ['getPublishedReleaseSummary-success-v3'], { revalidate: HOURS_6 });
+}, ['getPublishedReleaseSummary-public-v4'], { revalidate: HOURS_6 });
 
 export const getTrafficPageViews = cacheData(async (username, reponame) => {
     const response = await fetchGitHubResponse(`${GITHUB_API_URL}/repos/${username}/${reponame}/traffic/views`, {
@@ -855,17 +891,18 @@ export function isPortfolioOwnerUsername(username) {
         && username.toLowerCase() === PORTFOLIO_OWNER_USERNAME.toLowerCase();
 }
 
-function selectVisibleProjects(repositories, pinnedNames) {
+function selectVisibleProjects(repositories, pinnedKeys, excluded = []) {
+    const isPinned = (project) => pinnedKeys.includes(getRepositoryKey(project).toLowerCase());
     const visible = repositories
         .filter((project) => !project.private && (!project.visibility || project.visibility === 'public'))
-        .filter((project) => !data.projects.blacklist.includes(project.name));
+        .filter((project) => !excluded.includes(project.name));
     const heroes = visible
-        .filter((project) => pinnedNames.includes(project.name))
+        .filter(isPinned)
         .sort((a, b) => b.stargazers_count - a.stargazers_count);
     const sorted = visible
         .filter((project) => !project.fork)
         .filter((project) => !project.archived)
-        .filter((project) => !pinnedNames.includes(project.name))
+        .filter((project) => !isPinned(project))
         .sort(
             (a, b) =>
                 new Date(b.updated_at ?? Number.POSITIVE_INFINITY).getTime() -
@@ -909,20 +946,23 @@ function getLinkedGitHubRepositoryKey(vercelProject) {
 }
 
 export async function getProjectsPageData(username, optional = getOptionalValue) {
-    const [repositories, pinnedNames] = await Promise.all([
+    const [repositories, pinnedKeys] = await Promise.all([
         getRepos(username),
         // Only a failed lookup is incomplete. Token-free sites intentionally skip pins.
         process.env.GH_TOKEN
             ? optional(() => getPinnedRepos(username), null, `pinned repositories for ${username}`)
             : [],
     ]);
-    const { heroes, sorted } = selectVisibleProjects(repositories, pinnedNames ?? []);
+    const isPortfolioOwner = isPortfolioOwnerUsername(username);
+    const { heroes, sorted } = selectVisibleProjects(
+        repositories, pinnedKeys ?? [], isPortfolioOwner ? data.projects?.blacklist : [],
+    );
 
     return {
-        complete: pinnedNames !== null,
+        complete: pinnedKeys !== null,
         heroes: heroes.map(toProjectCardData),
         sorted: sorted.map(toProjectCardData),
-        isPortfolioOwner: isPortfolioOwnerUsername(username),
+        isPortfolioOwner,
     };
 }
 
@@ -1016,6 +1056,7 @@ export const getCopilotPRs = cacheData(async (username, reponame) => {
  * @returns {number} Number of merged Copilot PRs across all repositories
  */
 export const getCopilotPRsAccountWide = cacheData(async (username) => {
+    if (!process.env.GH_TOKEN) return null;
     console.log(`Fetching account-wide Copilot PRs for ${username}`);
 
     try {
@@ -1041,7 +1082,7 @@ export const getCopilotPRsAccountWide = cacheData(async (username) => {
         console.error(`Error getting account-wide Copilot PRs for ${username}:`, error);
         throw error;
     }
-}, ['getCopilotPRsAccountWide-success-v3'], { revalidate: HOURS_12 });
+}, ['getCopilotPRsAccountWide-public-v4'], { revalidate: HOURS_12 });
 
 /**
  * Get the total number of commits authored by the user that include the "Co-authored-by: Codex" trailer.
@@ -1070,7 +1111,7 @@ export const getCodexCoauthoredCommitsAccountWide = cacheData(async (username) =
         console.error(`Error getting account-wide Codex co-authored commits for ${username}:`, error);
         throw error;
     }
-}, ['getCodexCoauthoredCommitsAccountWide-success-v3'], { revalidate: HOURS_12 });
+}, ['getCodexCoauthoredCommitsAccountWide-public-v4'], { revalidate: HOURS_12 });
 
 /**
  * Get the total number of commits authored by the user that include the "Co-authored-by: Claude" trailer.
@@ -1099,7 +1140,7 @@ export const getClaudeCoauthoredCommitsAccountWide = cacheData(async (username) 
         console.error(`Error getting account-wide Claude co-authored commits for ${username}:`, error);
         throw error;
     }
-}, ['getClaudeCoauthoredCommitsAccountWide-success-v3'], { revalidate: HOURS_12 });
+}, ['getClaudeCoauthoredCommitsAccountWide-public-v4'], { revalidate: HOURS_12 });
 
 /**
  * Get the total number of merged pull requests authored by the user that have the "codex" label.
@@ -1108,6 +1149,7 @@ export const getClaudeCoauthoredCommitsAccountWide = cacheData(async (username) 
  * @returns {number} Number of merged, codex-labeled PRs authored by the user
  */
 export const getCodexLabeledPRsAccountWide = cacheData(async (username) => {
+    if (!process.env.GH_TOKEN) return null;
     console.log(`Fetching account-wide codex-labeled PRs for ${username}`);
 
     try {
@@ -1133,7 +1175,7 @@ export const getCodexLabeledPRsAccountWide = cacheData(async (username) => {
         console.error(`Error getting account-wide codex-labeled PRs for ${username}:`, error);
         throw error;
     }
-}, ['getCodexLabeledPRsAccountWide-success-v3'], { revalidate: HOURS_12 });
+}, ['getCodexLabeledPRsAccountWide-public-v4'], { revalidate: HOURS_12 });
 
 /**
  * Get the total number of merged pull requests authored by the user that have the "claude" label.
@@ -1142,6 +1184,7 @@ export const getCodexLabeledPRsAccountWide = cacheData(async (username) => {
  * @returns {number} Number of merged, claude-labeled PRs authored by the user
  */
 export const getClaudeLabeledPRsAccountWide = cacheData(async (username) => {
+    if (!process.env.GH_TOKEN) return null;
     console.log(`Fetching account-wide claude-labeled PRs for ${username}`);
 
     try {
@@ -1167,7 +1210,7 @@ export const getClaudeLabeledPRsAccountWide = cacheData(async (username) => {
         console.error(`Error getting account-wide claude-labeled PRs for ${username}:`, error);
         throw error;
     }
-}, ['getClaudeLabeledPRsAccountWide-success-v3'], { revalidate: HOURS_12 });
+}, ['getClaudeLabeledPRsAccountWide-public-v4'], { revalidate: HOURS_12 });
 
 /**
  * Detects frameworks from package.json dependencies and devDependencies
