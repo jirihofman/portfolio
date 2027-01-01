@@ -249,21 +249,82 @@ test('recent activity stays on the public feed through numeric user pagination',
     assert.deepEqual(toPlain(events), [{ id: 'first' }, { id: 'second' }]);
 });
 
-test('authenticated account-wide counts exclude private pull requests and commits', async () => {
-    const h = await harness((url, options) => {
-        const graphql = url.endsWith('/graphql');
-        const query = graphql ? JSON.parse(options.body).variables.q : new URL(url).searchParams.get('q');
-        const count = query.split(' ').includes('is:public') ? 1 : 2;
+function contributionFixture(env = {}, viewer = 'Octocat') {
+    const searches = [];
+    let viewerRequests = 0;
+    const fetch = (url, options) => {
+        const graphql = url.endsWith('/graphql') && JSON.parse(options.body);
+        if (graphql && graphql.query.includes('ContributionViewer')) {
+            viewerRequests++;
+            return viewer ? gql({ viewer: { login: viewer } }) : json({ errors: [{ message: 'Unknown viewer' }] });
+        }
+        const query = graphql ? graphql.variables.q : new URL(url).searchParams.get('q');
+        searches.push(query);
+        const count = query.startsWith('is:public ') ? 1 : 2;
         return graphql ? gql({ search: { issueCount: count } }) : json({ total_count: count });
-    });
-    const counts = await h.run(data => Promise.all([
-        data.getCopilotPRsAccountWide('octocat'),
-        data.getCodexLabeledPRsAccountWide('octocat'),
-        data.getClaudeLabeledPRsAccountWide('octocat'),
-        data.getCodexCoauthoredCommitsAccountWide('octocat'),
-        data.getClaudeCoauthoredCommitsAccountWide('octocat'),
-    ]));
-    assert.deepEqual(counts, [1, 1, 1, 1, 1]);
+    };
+    return harness(fetch, env).then(h => ({
+        searches, entries: h.entries, get viewerRequests() { return viewerRequests; },
+        counts: (username, options) => h.run(data => Promise.all([
+            data.getCopilotPRsAccountWide(username, options),
+            data.getCodexLabeledPRsAccountWide(username, options),
+            data.getClaudeLabeledPRsAccountWide(username, options),
+            data.getCodexCoauthoredCommitsAccountWide(username, options),
+            data.getClaudeCoauthoredCommitsAccountWide(username, options),
+        ])),
+    }));
+}
+
+const ownerPage = { ownerPage: true };
+const includePrivate = { INCLUDE_PRIVATE_CONTRIBUTIONS: 'true' };
+const publicCounts = [1, 1, 1, 1, 1];
+const combinedCounts = [2, 2, 2, 2, 2];
+
+test('authenticated home page counts stay public unless explicitly enabled', async () => {
+    for (const setting of [undefined, 'false', '1']) {
+        const h = await contributionFixture({ INCLUDE_PRIVATE_CONTRIBUTIONS: setting });
+        assert.deepEqual(await h.counts('octocat', ownerPage), publicCounts);
+        assert.equal(h.viewerRequests, 0);
+    }
+});
+
+test('only the verified owner home page includes private work, even with a warm preview cache', async () => {
+    const h = await contributionFixture({ ...includePrivate, GITHUB_USERNAME: 'Hubot' }, 'hubot');
+    assert.deepEqual(await h.counts('octocat', ownerPage), publicCounts);
+    assert.deepEqual(await h.counts('hubot'), publicCounts);
+    assert.equal(h.viewerRequests, 0);
+    assert.deepEqual(await h.counts('HUBOT', ownerPage), combinedCounts);
+    assert.equal(h.viewerRequests, 1);
+    assert.deepEqual(h.searches.filter(q => !q.startsWith('is:public ')).sort(), [
+        'author:hubot "Co-authored-by: Claude"',
+        'author:hubot "Co-authored-by: Codex"',
+        'is:pr is:merged author:copilot-swe-agent[bot] involves:hubot',
+        'is:pr is:merged author:hubot label:claude',
+        'is:pr is:merged author:hubot label:codex',
+    ]);
+    assert.deepEqual(await h.counts('Hubot', { ownerPage: false }), publicCounts);
+    assert.equal(h.searches.length, 15);
+});
+
+test('disabling private counts cannot reuse combined counts from an earlier deployment', async () => {
+    const env = { GH_TOKEN: 'same-token-between-deployments' };
+    const enabled = await contributionFixture({ ...env, ...includePrivate });
+    assert.deepEqual(await enabled.counts('octocat', ownerPage), combinedCounts);
+    const disabled = await contributionFixture(env);
+    for (const [key, entry] of enabled.entries) disabled.entries.set(key, entry);
+    assert.deepEqual(await disabled.counts('octocat', ownerPage), publicCounts);
+    assert.equal(disabled.viewerRequests, 0);
+});
+
+test('missing, mismatched and unverified credentials keep searches public', async () => {
+    const anonymous = await contributionFixture({ ...includePrivate, GH_TOKEN: '' });
+    assert.deepEqual(await anonymous.counts('octocat', ownerPage), [null, null, null, 1, 1]);
+    assert.equal(anonymous.viewerRequests, 0);
+    for (const viewer of ['hubot', null]) {
+        const h = await contributionFixture(includePrivate, viewer);
+        assert.deepEqual(await h.counts('octocat', ownerPage), publicCounts);
+        assert.equal(h.viewerRequests, 1);
+    }
 });
 
 const cacheCases = [

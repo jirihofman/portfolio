@@ -69,6 +69,14 @@ Use [`.env.example`](.env.example) as a reference. Put secrets in the ignored `.
 - **Vercel.** `VC_TOKEN` adds deployment details for linked projects. Repository analysis also uses GitHub access. Deploying your own site needs neither token.
 - **Template demos.** Set `TEMPLATE_SETUP_URL` to a public guide such as `https://github.com/Jirihofman/portfolio#quick-start` to show **Create my portfolio** on the home page, successful searches and profile previews. Leave it unset on personal sites.
 
+### Include private contributions
+
+The homepage counts public contributions by default. To include private work, set `INCLUDE_PRIVATE_CONTRIBUTIONS=true` alongside the portfolio owner's `GH_TOKEN` and redeploy. On Vercel, choose **Production** to apply this only to the live site. GitHub must confirm that the token belongs to the configured username. If verification fails, the site keeps searches public.
+
+**Anyone can see the combined totals** for Copilot, Codex and Claude on `/`. They include matches across repositories the token can access. The summary shows no repository names, commit messages or pull request details. Recent activity, projects and all `/user/…` previews stay public-only, so visitors can compare the owner's preview with the homepage to infer private counts.
+
+Remove the setting or set it to `false` and redeploy to return to public totals. Previously published deployments may still show their original counts.
+
 ### Upgrading an existing site
 
 1. If your site took its username from a token, set `PORTFOLIO_USERNAME` in Preview and Production **before upgrading**, or change `githubUsername` in the same release as this update. The override changes only the login. Review the description, fallback name, avatar, email and exclusions in `data.json` too.

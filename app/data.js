@@ -2,6 +2,7 @@
 // These wrappers provide automatic caching with configurable revalidation times.
 import { unstable_cache } from 'next/cache';
 import data from '../data.json';
+import { isValidGitHubUsername } from './user/_lib/username.mjs';
 import { GitHubRequestError } from '../lib/github-errors.mjs';
 import { createHash } from 'node:crypto';
 import { singleFlight, normalizeGitHubArguments } from '../lib/single-flight.mjs';
@@ -202,46 +203,6 @@ function buildCopilotRepoSearchQuery(username, reponame) {
     }
 
     return `is:pr is:merged author:copilot-swe-agent[bot] involves:${username} repo:${username}/${reponame}`;
-}
-
-function buildCopilotAccountSearchQuery(username) {
-    if (typeof username !== 'string' || !/^[a-zA-Z0-9](?:[a-zA-Z0-9]|-(?=[a-zA-Z0-9])){0,38}$/.test(username)) {
-        return null;
-    }
-
-    return `is:public is:pr is:merged author:copilot-swe-agent[bot] involves:${username}`;
-}
-
-function buildCodexCoauthoredCommitSearchQuery(username) {
-    if (typeof username !== 'string' || !/^[a-zA-Z0-9](?:[a-zA-Z0-9]|-(?=[a-zA-Z0-9])){0,38}$/.test(username)) {
-        return null;
-    }
-
-    return `is:public author:${username} "Co-authored-by: Codex"`;
-}
-
-function buildClaudeCoauthoredCommitSearchQuery(username) {
-    if (typeof username !== 'string' || !/^[a-zA-Z0-9](?:[a-zA-Z0-9]|-(?=[a-zA-Z0-9])){0,38}$/.test(username)) {
-        return null;
-    }
-
-    return `is:public author:${username} "Co-authored-by: Claude"`;
-}
-
-function buildCodexLabeledAccountSearchQuery(username) {
-    if (typeof username !== 'string' || !/^[a-zA-Z0-9](?:[a-zA-Z0-9]|-(?=[a-zA-Z0-9])){0,38}$/.test(username)) {
-        return null;
-    }
-
-    return `is:public is:pr is:merged author:${username} label:codex`;
-}
-
-function buildClaudeLabeledAccountSearchQuery(username) {
-    if (typeof username !== 'string' || !/^[a-zA-Z0-9](?:[a-zA-Z0-9]|-(?=[a-zA-Z0-9])){0,38}$/.test(username)) {
-        return null;
-    }
-
-    return `is:public is:pr is:merged author:${username} label:claude`;
 }
 
 function buildCodexLabeledPRRepoSearchQuery(username, reponame) {
@@ -1048,169 +1009,63 @@ export const getCopilotPRs = cacheData(async (username, reponame) => {
     }
 }, ['getCopilotPRs-success-v3'], { revalidate: HOURS_12 });
 
-/**
- * Get the total number of merged pull requests created by Copilot across all repositories for a user.
- * Uses GitHub GraphQL API to search for PRs authored by copilot-swe-agent[bot]
- * that involve the specified user (account-wide, not repository-specific).
- * @param {string} username GitHub username
- * @returns {number} Number of merged Copilot PRs across all repositories
- */
-export const getCopilotPRsAccountWide = cacheData(async (username) => {
+const getContributionViewer = cacheData(async () => {
+    const { viewer } = await fetchGitHubGraphQL(
+        'query ContributionViewer { viewer { login } }', {}, { context: 'contribution viewer' },
+    );
+    if (!viewer?.login) throw new GitHubRequestError('GitHub did not identify the contribution viewer.');
+    return viewer.login;
+}, ['contribution-viewer-v1'], { revalidate: MINUTES_5 });
+
+async function canIncludePrivateContributions(username) {
+    if (process.env.INCLUDE_PRIVATE_CONTRIBUTIONS !== 'true' || !process.env.GH_TOKEN
+        || !isPortfolioOwnerUsername(username)) return false;
+
+    const viewer = await getOptionalValue(getContributionViewer, null, 'contribution viewer');
+    return isPortfolioOwnerUsername(viewer);
+}
+
+// Resolve visibility before the cache lookup. The full search query separates
+// the home page from public previews, even for the same login and token.
+function accountSearch(loadCount, buildQuery) {
+    return async (username, { ownerPage = false } = {}) => {
+        if (!isValidGitHubUsername(username)) return 0;
+        const includePrivate = ownerPage === true && await canIncludePrivateContributions(username);
+        const query = buildQuery(username.toLowerCase());
+        return loadCount({ query: includePrivate ? query : `is:public ${query}` });
+    };
+}
+
+const countAccountPRs = cacheData(async ({ query }) => {
     if (!process.env.GH_TOKEN) return null;
-    console.log(`Fetching account-wide Copilot PRs for ${username}`);
-
-    try {
-        const query = buildCopilotAccountSearchQuery(username);
-
-        if (!query) {
-            return 0;
+    const response = await fetchGitHubGraphQL(`
+        query MergedAccountPRs($q: String!) {
+            search(type: ISSUE, query: $q, first: 1) { issueCount }
         }
+    `, { q: query }, { context: 'account-wide merged PRs' });
+    if (typeof response.search?.issueCount !== 'number') throw new GitHubRequestError('GitHub returned an invalid search count.');
+    return response.search.issueCount;
+}, ['account-pr-count-v1'], { revalidate: HOURS_12 });
 
-        const response = await fetchGitHubGraphQL(`
-            query CopilotAuthoredMergedPRsAccountWide($q: String!) {
-                search(type: ISSUE, query: $q, first: 1) {
-                    issueCount
-                }
-            }
-        `, { q: query }, {
-            context: `account-wide Copilot PRs for ${username}`,
-        });
+const countAccountCommits = cacheData(async ({ query }) => {
+    const response = await fetchGitHubJson(`${GITHUB_API_URL}/search/commits?q=${encodeURIComponent(query)}&per_page=1`, {
+        context: 'account-wide co-authored commits',
+        headers: { Accept: 'application/vnd.github.cloak-preview+json' },
+    });
+    if (typeof response?.total_count !== 'number' || response.incomplete_results) throw new GitHubRequestError('GitHub returned an incomplete commit count.');
+    return response.total_count;
+}, ['account-commit-count-v1'], { revalidate: HOURS_12 });
 
-        if (typeof response.search?.issueCount !== 'number') throw new GitHubRequestError('GitHub returned an invalid search count.');
-        return response.search.issueCount;
-    } catch (error) {
-        console.error(`Error getting account-wide Copilot PRs for ${username}:`, error);
-        throw error;
-    }
-}, ['getCopilotPRsAccountWide-public-v4'], { revalidate: HOURS_12 });
-
-/**
- * Get the total number of commits authored by the user that include the "Co-authored-by: Codex" trailer.
- * Uses GitHub commit search account-wide (not repository-specific).
- * @param {string} username GitHub username
- * @returns {number} Number of commits authored by the user that were co-authored by Codex
- */
-export const getCodexCoauthoredCommitsAccountWide = cacheData(async (username) => {
-    console.log(`Fetching account-wide Codex co-authored commits for ${username}`);
-
-    try {
-        const query = buildCodexCoauthoredCommitSearchQuery(username);
-
-        if (!query) {
-            return 0;
-        }
-
-        const response = await fetchGitHubJson(`${GITHUB_API_URL}/search/commits?q=${encodeURIComponent(query)}&per_page=1`, {
-            context: `account-wide Codex co-authored commits for ${username}`,
-            headers: { Accept: 'application/vnd.github.cloak-preview+json' },
-        });
-
-        if (typeof response?.total_count !== 'number' || response.incomplete_results) throw new GitHubRequestError('GitHub returned an incomplete commit count.');
-        return response.total_count;
-    } catch (error) {
-        console.error(`Error getting account-wide Codex co-authored commits for ${username}:`, error);
-        throw error;
-    }
-}, ['getCodexCoauthoredCommitsAccountWide-public-v4'], { revalidate: HOURS_12 });
-
-/**
- * Get the total number of commits authored by the user that include the "Co-authored-by: Claude" trailer.
- * Uses GitHub commit search account-wide (not repository-specific).
- * @param {string} username GitHub username
- * @returns {number} Number of commits authored by the user that were co-authored by Claude
- */
-export const getClaudeCoauthoredCommitsAccountWide = cacheData(async (username) => {
-    console.log(`Fetching account-wide Claude co-authored commits for ${username}`);
-
-    try {
-        const query = buildClaudeCoauthoredCommitSearchQuery(username);
-
-        if (!query) {
-            return 0;
-        }
-
-        const response = await fetchGitHubJson(`${GITHUB_API_URL}/search/commits?q=${encodeURIComponent(query)}&per_page=1`, {
-            context: `account-wide Claude co-authored commits for ${username}`,
-            headers: { Accept: 'application/vnd.github.cloak-preview+json' },
-        });
-
-        if (typeof response?.total_count !== 'number' || response.incomplete_results) throw new GitHubRequestError('GitHub returned an incomplete commit count.');
-        return response.total_count;
-    } catch (error) {
-        console.error(`Error getting account-wide Claude co-authored commits for ${username}:`, error);
-        throw error;
-    }
-}, ['getClaudeCoauthoredCommitsAccountWide-public-v4'], { revalidate: HOURS_12 });
-
-/**
- * Get the total number of merged pull requests authored by the user that have the "codex" label.
- * Uses GitHub GraphQL API to search account-wide (not repository-specific).
- * @param {string} username GitHub username
- * @returns {number} Number of merged, codex-labeled PRs authored by the user
- */
-export const getCodexLabeledPRsAccountWide = cacheData(async (username) => {
-    if (!process.env.GH_TOKEN) return null;
-    console.log(`Fetching account-wide codex-labeled PRs for ${username}`);
-
-    try {
-        const query = buildCodexLabeledAccountSearchQuery(username);
-
-        if (!query) {
-            return 0;
-        }
-
-        const response = await fetchGitHubGraphQL(`
-            query CodexLabeledMergedPRsAccountWide($q: String!) {
-                search(type: ISSUE, query: $q, first: 1) {
-                    issueCount
-                }
-            }
-        `, { q: query }, {
-            context: `account-wide codex-labeled PRs for ${username}`,
-        });
-
-        if (typeof response.search?.issueCount !== 'number') throw new GitHubRequestError('GitHub returned an invalid search count.');
-        return response.search.issueCount;
-    } catch (error) {
-        console.error(`Error getting account-wide codex-labeled PRs for ${username}:`, error);
-        throw error;
-    }
-}, ['getCodexLabeledPRsAccountWide-public-v4'], { revalidate: HOURS_12 });
-
-/**
- * Get the total number of merged pull requests authored by the user that have the "claude" label.
- * Uses GitHub GraphQL API to search account-wide (not repository-specific).
- * @param {string} username GitHub username
- * @returns {number} Number of merged, claude-labeled PRs authored by the user
- */
-export const getClaudeLabeledPRsAccountWide = cacheData(async (username) => {
-    if (!process.env.GH_TOKEN) return null;
-    console.log(`Fetching account-wide claude-labeled PRs for ${username}`);
-
-    try {
-        const query = buildClaudeLabeledAccountSearchQuery(username);
-
-        if (!query) {
-            return 0;
-        }
-
-        const response = await fetchGitHubGraphQL(`
-            query ClaudeLabeledMergedPRsAccountWide($q: String!) {
-                search(type: ISSUE, query: $q, first: 1) {
-                    issueCount
-                }
-            }
-        `, { q: query }, {
-            context: `account-wide claude-labeled PRs for ${username}`,
-        });
-
-        if (typeof response.search?.issueCount !== 'number') throw new GitHubRequestError('GitHub returned an invalid search count.');
-        return response.search.issueCount;
-    } catch (error) {
-        console.error(`Error getting account-wide claude-labeled PRs for ${username}:`, error);
-        throw error;
-    }
-}, ['getClaudeLabeledPRsAccountWide-public-v4'], { revalidate: HOURS_12 });
+export const getCopilotPRsAccountWide = accountSearch(countAccountPRs,
+    username => `is:pr is:merged author:copilot-swe-agent[bot] involves:${username}`);
+export const getCodexCoauthoredCommitsAccountWide = accountSearch(countAccountCommits,
+    username => `author:${username} "Co-authored-by: Codex"`);
+export const getClaudeCoauthoredCommitsAccountWide = accountSearch(countAccountCommits,
+    username => `author:${username} "Co-authored-by: Claude"`);
+export const getCodexLabeledPRsAccountWide = accountSearch(countAccountPRs,
+    username => `is:pr is:merged author:${username} label:codex`);
+export const getClaudeLabeledPRsAccountWide = accountSearch(countAccountPRs,
+    username => `is:pr is:merged author:${username} label:claude`);
 
 /**
  * Detects frameworks from package.json dependencies and devDependencies
