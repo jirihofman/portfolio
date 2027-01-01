@@ -96,13 +96,13 @@ export const RecentActivity = async ({ username }) => {
     );
 };
 
-export const CopilotActivity = async ({ username }) => {
+export const CopilotActivity = async ({ username, ownerPage = false }) => {
     const [copilotPRCount, codexCoauthoredCommitCount, codexLabeledPRCount, claudeCoauthoredCommitCount, claudeLabeledPRCount] = await Promise.all([
-        getOptionalValue(() => getCopilotPRsAccountWide(username), null, 'getCopilotPRsAccountWide'),
-        getOptionalValue(() => getCodexCoauthoredCommitsAccountWide(username), null, 'getCodexCoauthoredCommitsAccountWide'),
-        getOptionalValue(() => getCodexLabeledPRsAccountWide(username), null, 'getCodexLabeledPRsAccountWide'),
-        getOptionalValue(() => getClaudeCoauthoredCommitsAccountWide(username), null, 'getClaudeCoauthoredCommitsAccountWide'),
-        getOptionalValue(() => getClaudeLabeledPRsAccountWide(username), null, 'getClaudeLabeledPRsAccountWide'),
+        getOptionalValue(() => getCopilotPRsAccountWide(username, { ownerPage }), null, 'getCopilotPRsAccountWide'),
+        getOptionalValue(() => getCodexCoauthoredCommitsAccountWide(username, { ownerPage }), null, 'getCodexCoauthoredCommitsAccountWide'),
+        getOptionalValue(() => getCodexLabeledPRsAccountWide(username, { ownerPage }), null, 'getCodexLabeledPRsAccountWide'),
+        getOptionalValue(() => getClaudeCoauthoredCommitsAccountWide(username, { ownerPage }), null, 'getClaudeCoauthoredCommitsAccountWide'),
+        getOptionalValue(() => getClaudeLabeledPRsAccountWide(username, { ownerPage }), null, 'getClaudeLabeledPRsAccountWide'),
     ]);
 
     const codexCount = (codexCoauthoredCommitCount ?? 0) + (codexLabeledPRCount ?? 0);

@@ -125,7 +125,7 @@ export function LandingPage({ username, isCustomUser = false, user }) {
 						<RecentActivity username={username} />
 					</Suspense>
 					<Suspense fallback={null}>
-						<CopilotActivity username={username} />
+						<CopilotActivity username={username} ownerPage={!isCustomUser} />
 					</Suspense>
 					{!isCustomUser && isAiUsageEnabled() && (
 						<Suspense fallback={null}>

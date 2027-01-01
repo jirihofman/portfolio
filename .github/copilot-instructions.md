@@ -12,7 +12,7 @@ Read the [quick start](../README.md#quick-start) for the first-time setup. Keep 
 ## Configuration and data
 
 - [next.config.mjs](../next.config.mjs) validates the login from [data.json](../data.json) or the explicit `PORTFOLIO_USERNAME` override. Changing the login or `TEMPLATE_SETUP_URL` requires a dev server restart or a new production build. Builds must leave configuration and the favicon intact.
-- [app/data.js](../app/data.js) loads GitHub and Vercel data. Keep public events and account-wide counts scoped to public repositories. Apply `projects.blacklist` only to the owner, including discovery and secondary data.
+- [app/data.js](../app/data.js) loads GitHub and Vercel data. Keep events and profile previews public-only. Only the verified owner's homepage may include private AI contribution totals with `INCLUDE_PRIVATE_CONTRIBUTIONS=true`. Keep the two scopes separate in the cache. Apply `projects.blacklist` only to the owner, including discovery and secondary data.
 - `GH_TOKEN` enables optional GitHub features and never selects the owner. `VC_TOKEN` adds deployment details. Traffic and Dependabot aggregates can be public. Keep credentials server-side in ignored local files or host settings. See [.env.example](../.env.example).
 - Only demo deployments set the public `TEMPLATE_SETUP_URL`. Check keyboard navigation from `/search` through a preview, its setup link and the exit. Personal deployments should have no setup promotion.
 
